@@ -37,8 +37,15 @@ public final class RCmds {
 			SharedSuggestionProvider.suggest(Stream.of(Team.values()).map(t -> t.name().toLowerCase()), b);
 	private static final SuggestionProvider<CommandSourceStack> SECTORS = (ctx, b) ->
 			SharedSuggestionProvider.suggest(Game.INSTANCE.data.points.stream().map(p -> quote(p.name)), b);
-	private static final SuggestionProvider<CommandSourceStack> CLASSES = (ctx, b) ->
-			SharedSuggestionProvider.suggest(Deploy.INSTANCE.data.classes.stream().map(c -> quote(c.name)), b);
+	private static final SuggestionProvider<CommandSourceStack> CLASSES = (ctx, b) -> {
+		Team t = null;
+		try {
+			t = Team.parse(StringArgumentType.getString(ctx, "team"));
+		} catch (Exception ignored) {
+		}
+		return SharedSuggestionProvider.suggest((t == null ? java.util.List.<ClassDef>of() : Deploy.INSTANCE.data.classesOf(t.name()))
+				.stream().map(c -> quote(c.name)), b);
+	};
 
 	private interface PosAction {
 		int run(CommandContext<CommandSourceStack> c, Pos p) throws CommandSyntaxException;
@@ -68,6 +75,16 @@ public final class RCmds {
 
 	private static RequiredArgumentBuilder<CommandSourceStack, String> classArg() {
 		return Commands.argument("class", StringArgumentType.string()).suggests(CLASSES);
+	}
+
+	private static RequiredArgumentBuilder<CommandSourceStack, String> teamArg() {
+		return Commands.argument("team", StringArgumentType.word()).suggests(TEAMS);
+	}
+
+	/** The class named by the "team" and "class" arguments, or null. */
+	private static ClassDef cls(CommandContext<CommandSourceStack> c) {
+		Team t = team(c);
+		return t == null ? null : data().findClass(t.name(), StringArgumentType.getString(c, "class"));
 	}
 
 	private static Team team(CommandContext<CommandSourceStack> c) {
@@ -151,17 +168,18 @@ public final class RCmds {
 				.then(Commands.literal("list").executes(RCmds::spawnList)));
 
 		root.then(Commands.literal("class")
-				.then(Commands.literal("save").then(classArg().executes(c -> classSave(c, c.getSource().getPlayer()))
-						.then(Commands.argument("player", EntityArgument.player()).executes(c -> classSave(c, EntityArgument.getPlayer(c, "player"))))))
-				.then(Commands.literal("give").then(classArg().executes(c -> classGive(c, c.getSource().getPlayer()))
-						.then(Commands.argument("player", EntityArgument.player()).executes(c -> classGive(c, EntityArgument.getPlayer(c, "player"))))))
-				.then(Commands.literal("icon").then(classArg().executes(RCmds::classIcon)))
-				.then(Commands.literal("remove").then(classArg().executes(RCmds::classRemove)))
-				.then(Commands.literal("rename").then(classArg().then(Commands.argument("new", StringArgumentType.string()).executes(RCmds::classRename))))
-				.then(Commands.literal("team").then(classArg()
-						.then(Commands.literal("all").executes(c -> classTeam(c, null)))
-						.then(Commands.argument("team", StringArgumentType.word()).suggests(TEAMS).executes(c -> classTeam(c, team(c))))))
-				.then(Commands.literal("list").executes(RCmds::classList)));
+				.then(Commands.literal("save").then(teamArg().then(classArg().executes(c -> classSave(c, c.getSource().getPlayer()))
+						.then(Commands.argument("player", EntityArgument.player()).executes(c -> classSave(c, EntityArgument.getPlayer(c, "player")))))))
+				.then(Commands.literal("give").then(teamArg().then(classArg().executes(c -> classGive(c, c.getSource().getPlayer()))
+						.then(Commands.argument("player", EntityArgument.player()).executes(c -> classGive(c, EntityArgument.getPlayer(c, "player")))))))
+				.then(Commands.literal("icon").then(teamArg().then(classArg().executes(RCmds::classIcon))))
+				.then(Commands.literal("remove").then(teamArg().then(classArg().executes(RCmds::classRemove))))
+				.then(Commands.literal("rename").then(teamArg().then(classArg().then(Commands.argument("new", StringArgumentType.string()).executes(RCmds::classRename)))))
+				.then(Commands.literal("copy").then(teamArg().then(classArg()
+						.then(Commands.literal("all").executes(c -> classCopy(c, null)))
+						.then(Commands.argument("to", StringArgumentType.word()).suggests(TEAMS)
+								.executes(c -> classCopy(c, Team.parse(StringArgumentType.getString(c, "to"))))))))
+				.then(Commands.literal("list").executes(RCmds::classList).then(teamArg().executes(RCmds::classList))));
 
 		root.then(Commands.literal("set")
 				.then(Commands.literal("delay").then(Commands.argument("seconds", IntegerArgumentType.integer(0, 120)).executes(c -> {
@@ -246,7 +264,7 @@ public final class RCmds {
 		dep.then(Commands.literal("now").executes(c -> {
 			ServerPlayer p = c.getSource().getPlayer();
 			if (p == null) return fail(c, "cmd.needPlayer");
-			String[] err = Deploy.INSTANCE.trySpawn(p);
+			String[] err = Deploy.INSTANCE.toggleSpawn(p);
 			if (err != null) return fail(c, err[0], err[1]);
 			return 1;
 		}));
@@ -318,10 +336,13 @@ public final class RCmds {
 
 	private static int classSave(CommandContext<CommandSourceStack> c, ServerPlayer from) {
 		if (from == null) return fail(c, "cmd.needPlayer");
+		Team t = team(c);
+		if (t == null) return fail(c, "cmd.badTeam");
 		String name = StringArgumentType.getString(c, "class");
-		ClassDef def = data().findClass(name);
+		ClassDef def = data().findClass(t.name(), name);
 		if (def == null) {
 			def = new ClassDef(name);
+			def.team = t.name();
 			data().classes.add(def);
 		}
 		ItemIO.capture(Deploy.INSTANCE.server, from.getInventory(), def);
@@ -332,7 +353,7 @@ public final class RCmds {
 
 	private static int classGive(CommandContext<CommandSourceStack> c, ServerPlayer to) {
 		if (to == null) return fail(c, "cmd.needPlayer");
-		ClassDef def = data().findClass(StringArgumentType.getString(c, "class"));
+		ClassDef def = cls(c);
 		if (def == null) return fail(c, "cmd.classUnknown", StringArgumentType.getString(c, "class"));
 		ItemIO.apply(Deploy.INSTANCE.server, to.getInventory(), def);
 		ok(c, "cmd.classGiven", def.name);
@@ -342,7 +363,7 @@ public final class RCmds {
 	private static int classIcon(CommandContext<CommandSourceStack> c) {
 		ServerPlayer p = c.getSource().getPlayer();
 		if (p == null) return fail(c, "cmd.needPlayer");
-		ClassDef def = data().findClass(StringArgumentType.getString(c, "class"));
+		ClassDef def = cls(c);
 		if (def == null) return fail(c, "cmd.classUnknown", StringArgumentType.getString(c, "class"));
 		ItemStack held = p.getMainHandItem();
 		def.icon = held.isEmpty() ? null : ItemIO.encode(Deploy.INSTANCE.server, held);
@@ -352,7 +373,7 @@ public final class RCmds {
 	}
 
 	private static int classRemove(CommandContext<CommandSourceStack> c) {
-		ClassDef def = data().findClass(StringArgumentType.getString(c, "class"));
+		ClassDef def = cls(c);
 		if (def == null) return fail(c, "cmd.classUnknown", StringArgumentType.getString(c, "class"));
 		data().classes.remove(def);
 		Deploy.INSTANCE.save();
@@ -361,10 +382,10 @@ public final class RCmds {
 	}
 
 	private static int classRename(CommandContext<CommandSourceStack> c) {
-		ClassDef def = data().findClass(StringArgumentType.getString(c, "class"));
+		ClassDef def = cls(c);
 		if (def == null) return fail(c, "cmd.classUnknown", StringArgumentType.getString(c, "class"));
 		String n = StringArgumentType.getString(c, "new");
-		ClassDef other = data().findClass(n);
+		ClassDef other = data().findClass(def.team, n);
 		if (other != null && other != def) return fail(c, "cmd.classExists", n);
 		String old = def.name;
 		def.name = n;
@@ -373,29 +394,47 @@ public final class RCmds {
 		return 1;
 	}
 
-	private static int classTeam(CommandContext<CommandSourceStack> c, Team t) {
-		ClassDef def = data().findClass(StringArgumentType.getString(c, "class"));
+	/** @param to the target team, or null = every other team */
+	private static int classCopy(CommandContext<CommandSourceStack> c, Team to) {
+		ClassDef def = cls(c);
 		if (def == null) return fail(c, "cmd.classUnknown", StringArgumentType.getString(c, "class"));
-		if (t == null) {
-			def.teams.clear();
-		} else if (!def.teams.remove(t.name())) {
-			def.teams.add(t.name());
+		List<Team> targets = new ArrayList<>();
+		if (to == null) {
+			for (Team t : Game.INSTANCE.data.activeTeams()) if (!t.name().equals(def.team)) targets.add(t);
+		} else if (to.name().equals(def.team)) {
+			return fail(c, "cmd.copySame");
+		} else {
+			targets.add(to);
 		}
+		for (Team t : targets) data().copyToTeam(def, t.name());
 		Deploy.INSTANCE.save();
-		ok(c, "cmd.classTeams", def.name, def.teams.isEmpty() ? RLang.str(lang(c), "admin.class.allTeams") : String.join(", ", def.teams));
-		return 1;
+		ok(c, "cmd.classCopied", def.name, targets.size());
+		return targets.size();
+	}
+
+	/** A name that is not used yet by a class of that team (keeps the wanted name if possible). */
+	public static String freeClassName(String team, String wanted) {
+		String name = wanted;
+		while (data().findClass(team, name) != null) name = name + "+";
+		return name;
 	}
 
 	private static int classList(CommandContext<CommandSourceStack> c) {
-		if (data().classes.isEmpty()) {
-			ok(c, "cmd.classEmpty");
-			return 0;
+		Team only = null;
+		try {
+			only = team(c);
+		} catch (Exception ignored) {
 		}
-		for (ClassDef def : data().classes) {
-			ok(c, "cmd.classLine", def.name, def.items.size(),
-					def.teams.isEmpty() ? RLang.str(lang(c), "admin.class.allTeams") : String.join(", ", def.teams));
+		int n = 0;
+		for (Team t : Game.INSTANCE.data.activeTeams()) {
+			if (only != null && only != t) continue;
+			for (ClassDef def : data().classesOf(t.name())) {
+				ok(c, "cmd.classLine", t.display(lang(c)), def.name, def.items.size());
+				n++;
+			}
 		}
-		return data().classes.size();
+		if (n == 0) ok(c, "cmd.classEmpty");
+		return n;
 	}
 
 	private static int status(CommandContext<CommandSourceStack> c) {

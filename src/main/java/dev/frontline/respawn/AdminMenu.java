@@ -53,8 +53,8 @@ public final class AdminMenu extends ChestMenu {
 	private static final int SECTORS_MAX = 27;
 	private static final int POINTS_FIRST = 9;
 	private static final int POINTS_MAX = 27;
-	private static final int CLASSES_FIRST = 9;
-	private static final int CLASSES_MAX = 36;
+	private static final int CLASSES_FIRST = 18;
+	private static final int CLASSES_MAX = 27;
 
 	private final ServerPlayer viewer;
 	private final Container container;
@@ -113,11 +113,11 @@ public final class AdminMenu extends ChestMenu {
 		if (cls == null) return false;
 		if (!canUse(sender)) return true;
 		RData d = data();
-		ClassDef def = d.findClass(cls);
+		ClassDef def = d.findClass(ctx(sender).team.name(), cls);
 		String lang = RLang.of(sender);
 		text = text.trim();
 		if (def != null && !text.isEmpty() && !text.equalsIgnoreCase("cancel") && !text.equalsIgnoreCase("отмена") && !text.equalsIgnoreCase("скасувати")) {
-			ClassDef other = d.findClass(text);
+			ClassDef other = d.findClass(def.team, text);
 			if (other != null && other != def) {
 				sender.sendSystemMessage(RLang.comp(lang, "cmd.classExists", text));
 			} else {
@@ -172,12 +172,21 @@ public final class AdminMenu extends ChestMenu {
 	}
 
 	private ItemStack toggle(boolean on, String name, String lore) {
-		return Ui.item(on ? Items.CONCRETE.lime() : Items.CONCRETE.red(), name, on ? ChatFormatting.GREEN : ChatFormatting.RED,
-				t(on ? "admin.on" : "admin.off"), lore, "", t("admin.set.toggle"));
+		List<String> l = new ArrayList<>();
+		l.add(t(on ? "admin.on" : "admin.off"));
+		l.addAll(List.of(lore.split("\n")));
+		l.add("");
+		l.add(t("admin.set.toggle"));
+		return Ui.item(on ? Items.CONCRETE.lime() : Items.CONCRETE.red(), name, on ? ChatFormatting.GREEN : ChatFormatting.RED, l);
 	}
 
 	private ItemStack value(ItemLike icon, String name, ChatFormatting color, int seconds, String lore) {
-		return Ui.item(icon, name, color, t("admin.set.seconds", seconds), lore, "", t("admin.set.cycle"));
+		List<String> l = new ArrayList<>();
+		l.add(t("admin.set.seconds", seconds));
+		l.addAll(List.of(lore.split("\n")));
+		l.add("");
+		l.add(t("admin.set.cycle"));
+		return Ui.item(icon, name, color, l);
 	}
 
 	private Page parent() {
@@ -224,9 +233,12 @@ public final class AdminMenu extends ChestMenu {
 
 		List<String> check = new ArrayList<>();
 		check.add(mark(d.instant() || d.observer != null) + t(d.instant() ? "admin.check.modeInstant" : "admin.check.observer"));
-		check.add(mark(!d.classes.isEmpty()) + t("admin.check.classes", d.classes.size()));
 		List<CapPoint> pts = Game.INSTANCE.data.points;
+		boolean classesOk = !Game.INSTANCE.data.activeTeams().isEmpty();
 		for (Team tm : Game.INSTANCE.data.activeTeams()) {
+			int n = d.classesOf(tm.name()).size();
+			if (n == 0) classesOk = false;
+			check.add(mark(n > 0) + t("admin.check.teamClasses", teamName(tm), n));
 			int have = 0;
 			for (CapPoint p : pts) {
 				List<Pos> l = d.spawnList(tm.name(), p.name, false);
@@ -234,7 +246,7 @@ public final class AdminMenu extends ChestMenu {
 			}
 			check.add(mark(!pts.isEmpty() && have == pts.size()) + t("admin.check.spawns", teamName(tm), have, pts.size()));
 		}
-		boolean ready = (d.instant() || d.observer != null) && !d.classes.isEmpty();
+		boolean ready = (d.instant() || d.observer != null) && classesOk;
 		container.setItem(31, Ui.item(ready ? Items.NETHER_STAR : Items.BARRIER, t("admin.check"), ready ? ChatFormatting.GREEN : ChatFormatting.RED, check));
 		container.setItem(40, Ui.item(Items.ENDER_PEARL, t("admin.preview"), ChatFormatting.AQUA, t("admin.preview.lore")));
 	}
@@ -289,46 +301,64 @@ public final class AdminMenu extends ChestMenu {
 
 	private void drawClasses() {
 		RData d = data();
-		for (int i = 0; i < d.classes.size() && i < CLASSES_MAX; i++) {
-			ClassDef def = d.classes.get(i);
+		Ctx c = c();
+		List<Team> teams = Game.INSTANCE.data.activeTeams();
+		for (int i = 0; i < teams.size() && i < 4; i++) {
+			Team tm = teams.get(i);
+			container.setItem(1 + i, Ui.decorate(new ItemStack(banner(tm)), teamName(tm), tm.fmt, tm == c.team,
+					List.of(t("admin.classes.count", d.classesOf(tm.name()).size()), "", t("admin.spawns.pickTeam"))));
+		}
+		container.setItem(8, Ui.item(Items.BOOK, t("admin.classes.help"), ChatFormatting.GRAY, t("admin.classes.help1"), t("admin.classes.help2")));
+		List<ClassDef> list = d.classesOf(c.team.name());
+		for (int i = 0; i < list.size() && i < CLASSES_MAX; i++) {
+			ClassDef def = list.get(i);
 			ItemStack icon = ItemIO.icon(Deploy.INSTANCE.server, def);
 			if (icon.isEmpty()) icon = new ItemStack(Items.PAPER);
 			List<String> lore = new ArrayList<>(Ui.contents(Deploy.INSTANCE.server, def, 8));
 			lore.add("");
-			lore.add(def.teams.isEmpty() ? t("admin.class.allTeams") : String.join(", ", def.teams));
 			lore.add(t("admin.classes.open"));
 			container.setItem(CLASSES_FIRST + i, Ui.decorate(icon, def.name, ChatFormatting.WHITE, false, lore));
 		}
-		if (d.classes.isEmpty()) container.setItem(22, Ui.item(Items.BARRIER, t("admin.classes.none"), ChatFormatting.RED));
-		container.setItem(47, Ui.item(Items.WRITABLE_BOOK, t("admin.class.newEmpty"), ChatFormatting.GREEN, t("admin.class.newEmptyLore")));
+		if (list.isEmpty()) container.setItem(22, Ui.item(Items.BARRIER, t("admin.classes.none"), ChatFormatting.RED));
+		container.setItem(47, Ui.item(Items.WRITABLE_BOOK, t("admin.class.newEmpty"), ChatFormatting.GREEN, t("admin.class.newEmptyLore", teamName(c.team))));
 		container.setItem(48, Ui.item(Items.NETHER_STAR, t("admin.class.newInv"), ChatFormatting.GREEN, t("admin.class.newInvLore")));
 	}
 
 	private ClassDef current() {
-		return data().findClass(c().cls);
+		Ctx c = c();
+		return data().findClass(c.team.name(), c.cls);
 	}
 
 	private void drawClass() {
 		ClassDef def = current();
 		if (def == null) return;
+		Ctx c = c();
 		ItemStack icon = ItemIO.icon(Deploy.INSTANCE.server, def);
 		if (icon.isEmpty()) icon = new ItemStack(Items.PAPER);
-		container.setItem(4, Ui.decorate(icon, def.name, ChatFormatting.GREEN, true, Ui.contents(Deploy.INSTANCE.server, def, 12)));
+		List<String> info = new ArrayList<>();
+		info.add(t("admin.class.team", teamName(c.team)));
+		info.addAll(Ui.contents(Deploy.INSTANCE.server, def, 12));
+		container.setItem(4, Ui.decorate(icon, def.name, ChatFormatting.GREEN, true, info));
 		container.setItem(19, Ui.item(Items.WRITABLE_BOOK, t("admin.class.edit"), ChatFormatting.GREEN, t("admin.class.editLore")));
 		container.setItem(21, Ui.item(Items.NAME_TAG, t("admin.class.rename"), ChatFormatting.GOLD, t("admin.class.renameLore")));
 		container.setItem(23, Ui.item(Items.BOOK, t("admin.class.icon"), ChatFormatting.AQUA, t("admin.class.iconLore"), t("admin.class.iconReset")));
 		container.setItem(25, Ui.item(Items.PAPER, t("admin.class.duplicate"), ChatFormatting.YELLOW));
-		List<Team> teams = Game.INSTANCE.data.activeTeams();
-		for (int i = 0; i < teams.size() && i < 4; i++) {
-			Team tm = teams.get(i);
-			boolean on = def.teams.contains(tm.name());
-			container.setItem(28 + i, Ui.decorate(new ItemStack(banner(tm)), teamName(tm), tm.fmt, on,
-					List.of(t(on ? "admin.class.teamOn" : "admin.class.teamOff"), t("admin.class.teamHint"))));
+		List<Team> others = otherTeams(c);
+		for (int i = 0; i < others.size() && i < 3; i++) {
+			Team tm = others.get(i);
+			container.setItem(28 + i, Ui.decorate(new ItemStack(banner(tm)), t("admin.class.copyTo", teamName(tm)), tm.fmt, false,
+					List.of(t("admin.class.copyToLore"))));
 		}
-		container.setItem(33, Ui.item(Items.NETHER_STAR, t("admin.class.allTeams"), def.teams.isEmpty() ? ChatFormatting.GREEN : ChatFormatting.YELLOW, t("admin.class.allTeamsLore")));
+		if (!others.isEmpty()) container.setItem(33, Ui.item(Items.NETHER_STAR, t("admin.class.copyAll"), ChatFormatting.YELLOW, t("admin.class.copyAllLore")));
 		container.setItem(38, Ui.item(Items.ENDER_PEARL, t("admin.class.load"), ChatFormatting.AQUA, t("admin.class.loadLore")));
 		container.setItem(40, Ui.item(Items.ENDER_EYE, t("admin.class.capture"), ChatFormatting.GREEN, t("admin.class.captureLore"), "", t("admin.confirm")));
 		container.setItem(42, Ui.item(Items.BARRIER, t("admin.class.delete"), ChatFormatting.RED, t("admin.confirm")));
+	}
+
+	private static List<Team> otherTeams(Ctx c) {
+		List<Team> out = new ArrayList<>();
+		for (Team tm : Game.INSTANCE.data.activeTeams()) if (tm != c.team) out.add(tm);
+		return out;
 	}
 
 	private void drawSettings() {
@@ -485,28 +515,35 @@ public final class AdminMenu extends ChestMenu {
 		}
 	}
 
-	private static String freeName(RData d, String base) {
-		int n = d.classes.size() + 1;
-		if (base != null && d.findClass(base) == null) return base;
-		String name = base == null ? "Class " + n : base + " (2)";
-		while (d.findClass(name) != null) name = base == null ? "Class " + (++n) : name + "+";
-		return name;
+	private static String freeName(RData d, String team, String base) {
+		if (base != null) return RCmds.freeClassName(team, base);
+		int n = d.classesOf(team).size() + 1;
+		while (d.findClass(team, "Class " + n) != null) n++;
+		return "Class " + n;
 	}
 
 	private void clickClasses(ServerPlayer sp, int slot) {
 		RData d = data();
+		Ctx c = c();
+		List<Team> teams = Game.INSTANCE.data.activeTeams();
+		if (slot >= 1 && slot < 1 + teams.size() && slot <= 4) {
+			c.team = teams.get(slot - 1);
+			return;
+		}
 		if (slot == 47 || slot == 48) {
-			ClassDef def = new ClassDef(freeName(d, null));
+			ClassDef def = new ClassDef(freeName(d, c.team.name(), null));
+			def.team = c.team.name();
 			if (slot == 48) ItemIO.capture(Deploy.INSTANCE.server, sp.getInventory(), def);
 			d.classes.add(def);
 			Deploy.INSTANCE.save();
-			c().cls = def.name;
+			c.cls = def.name;
 			go(Page.CLASS);
 			return;
 		}
+		List<ClassDef> list = d.classesOf(c.team.name());
 		int i = slot - CLASSES_FIRST;
-		if (i >= 0 && i < d.classes.size() && i < CLASSES_MAX) {
-			c().cls = d.classes.get(i).name;
+		if (i >= 0 && i < list.size() && i < CLASSES_MAX) {
+			c.cls = list.get(i).name;
 			go(Page.CLASS);
 		}
 	}
@@ -518,11 +555,13 @@ public final class AdminMenu extends ChestMenu {
 			go(Page.CLASSES);
 			return;
 		}
+		Ctx c = c();
 		String lang = RLang.of(sp);
+		List<Team> others = otherTeams(c);
 		switch (slot) {
 			case 19 -> {
 				moved = true;
-				LoadoutEditor.open(sp, def.name);
+				LoadoutEditor.open(sp, def.team, def.name);
 			}
 			case 21 -> {
 				moved = true;
@@ -531,20 +570,29 @@ public final class AdminMenu extends ChestMenu {
 				sp.sendSystemMessage(RLang.comp(lang, "admin.class.renamePrompt", def.name));
 			}
 			case 23 -> {
-				ItemStack carried = getCarried();
-				def.icon = carried.isEmpty() ? null : ItemIO.encode(Deploy.INSTANCE.server, carried);
+				ItemStack held = sp.getMainHandItem();
+				def.icon = held.isEmpty() ? null : ItemIO.encode(Deploy.INSTANCE.server, held);
 				Deploy.INSTANCE.save();
 			}
 			case 25 -> {
-				ClassDef copy = def.copy(freeName(d, def.name));
+				ClassDef copy = def.copy(RCmds.freeClassName(def.team, def.name));
 				d.classes.add(d.classes.indexOf(def) + 1, copy);
 				Deploy.INSTANCE.save();
-				c().cls = copy.name;
+				c.cls = copy.name;
 				go(Page.CLASS);
 			}
+			case 28, 29, 30 -> {
+				int i = slot - 28;
+				if (i < others.size()) {
+					d.copyToTeam(def, others.get(i).name());
+					Deploy.INSTANCE.save();
+					sp.sendSystemMessage(RLang.comp(lang, "cmd.classCopied", def.name, 1));
+				}
+			}
 			case 33 -> {
-				def.teams.clear();
+				for (Team tm : others) d.copyToTeam(def, tm.name());
 				Deploy.INSTANCE.save();
+				sp.sendSystemMessage(RLang.comp(lang, "cmd.classCopied", def.name, others.size()));
 			}
 			case 38 -> {
 				ItemIO.apply(Deploy.INSTANCE.server, sp.getInventory(), def);
@@ -564,15 +612,7 @@ public final class AdminMenu extends ChestMenu {
 					go(Page.CLASSES);
 				}
 			}
-			default -> {
-				List<Team> teams = Game.INSTANCE.data.activeTeams();
-				int i = slot - 28;
-				if (i >= 0 && i < teams.size() && i < 4) {
-					String n = teams.get(i).name();
-					if (!def.teams.remove(n)) def.teams.add(n);
-					Deploy.INSTANCE.save();
-				}
-			}
+			default -> { }
 		}
 	}
 

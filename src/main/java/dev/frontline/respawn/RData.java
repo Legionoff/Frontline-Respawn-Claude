@@ -45,10 +45,55 @@ public final class RData {
 	/** players that are on the deploy screen (survives restarts) -> where to put them back if the round ends meanwhile */
 	public Map<String, Pos> deploying = new HashMap<>();
 
-	public ClassDef findClass(String name) {
-		if (name == null) return null;
-		for (ClassDef c : classes) if (c.name.equalsIgnoreCase(name)) return c;
+	/** The class of a team by name (every team has its own classes, so the same name may exist for several teams). */
+	public ClassDef findClass(String team, String name) {
+		if (name == null || team == null) return null;
+		for (ClassDef c : classes) if (team.equals(c.team) && c.name.equalsIgnoreCase(name)) return c;
 		return null;
+	}
+
+	/** Copies a class into another team: an existing class of the same name there is overwritten (keeps teams in sync). */
+	public ClassDef copyToTeam(ClassDef def, String targetTeam) {
+		ClassDef existing = findClass(targetTeam, def.name);
+		ClassDef fresh = def.copyTo(targetTeam, def.name);
+		if (existing == null) {
+			classes.add(fresh);
+			return fresh;
+		}
+		existing.icon = fresh.icon;
+		existing.items = fresh.items;
+		return existing;
+	}
+
+	public List<ClassDef> classesOf(String team) {
+		List<ClassDef> out = new ArrayList<>();
+		for (ClassDef c : classes) if (team != null && team.equals(c.team)) out.add(c);
+		return out;
+	}
+
+	/** Old files: a class belonged to all or several teams. Now every class belongs to exactly one team: make copies. */
+	public boolean migrate(List<String> activeTeams) {
+		boolean changed = false;
+		List<ClassDef> out = new ArrayList<>();
+		for (ClassDef c : classes) {
+			if (c.team != null) {
+				out.add(c);
+				continue;
+			}
+			changed = true;
+			List<String> targets = c.teams == null || c.teams.isEmpty() ? activeTeams : c.teams;
+			if (targets.isEmpty()) targets = List.of("RED");
+			boolean first = true;
+			for (String t : targets) {
+				ClassDef x = first ? c : c.copy(c.name);
+				x.team = t;
+				x.teams = new ArrayList<>();
+				out.add(x);
+				first = false;
+			}
+		}
+		classes = out;
+		return changed;
 	}
 
 	public List<Pos> spawnList(String team, String sector, boolean create) {

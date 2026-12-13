@@ -42,7 +42,7 @@ public final class DeployMenu extends ChestMenu {
 		this.container = container;
 		this.viewer = viewer;
 		this.preview = preview;
-		this.classes = preview ? new ArrayList<>(Deploy.INSTANCE.data.classes) : Deploy.INSTANCE.classesFor(Game.INSTANCE.teamOf(viewer));
+		this.classes = preview ? Deploy.INSTANCE.data.classesOf(AdminMenu.ctx(viewer).team.name()) : Deploy.INSTANCE.classesFor(Game.INSTANCE.teamOf(viewer));
 		for (ClassDef c : classes) {
 			icons.add(ItemIO.icon(Deploy.INSTANCE.server, c));
 			lores.add(Ui.contents(Deploy.INSTANCE.server, c, 12));
@@ -63,6 +63,12 @@ public final class DeployMenu extends ChestMenu {
 		p.openMenu(new SimpleMenuProvider(
 				(id, inv, player) -> new DeployMenu(id, inv, new SimpleContainer(54), p, true),
 				RLang.comp(lang, "deploy.titlePreview")));
+	}
+
+	/** called every second while the menu is open (countdown) */
+	public void update() {
+		refresh();
+		broadcastChanges();
 	}
 
 	private void refresh() {
@@ -127,6 +133,13 @@ public final class DeployMenu extends ChestMenu {
 		} else {
 			lore.add(RLang.str(lang, "deploy.spawnAt", sector));
 		}
+		int wait = preview ? 0 : d.waitLeft(viewer);
+		if (ready && !preview && d.isQueued(viewer)) {
+			container.setItem(SLOT_DEPLOY, Ui.item(Items.CONCRETE.yellow(), RLang.str(lang, "deploy.btn.queued", wait), ChatFormatting.YELLOW,
+					RLang.str(lang, "deploy.btn.queuedLore")));
+			return;
+		}
+		if (ready && wait > 0) lore.add(RLang.str(lang, "deploy.btn.waitLore", wait));
 		container.setItem(SLOT_DEPLOY, ready
 				? Ui.item(Items.CONCRETE.lime(), RLang.str(lang, "deploy.btn.spawn"), ChatFormatting.GREEN, lore)
 				: Ui.item(Items.CONCRETE.red(), RLang.str(lang, "deploy.btn.spawn"), ChatFormatting.RED, lore));
@@ -152,12 +165,10 @@ public final class DeployMenu extends ChestMenu {
 				sp.sendSystemMessage(RLang.comp(lang, "deploy.previewOnly"));
 				return;
 			}
-			String[] err = d.trySpawn(sp);
-			if (err != null) {
-				sp.sendSystemMessage(RLang.comp(lang, err[0], err[1]));
-				refresh();
-				broadcastChanges();
-			}
+			String[] err = d.toggleSpawn(sp);
+			if (err != null) sp.sendSystemMessage(RLang.comp(lang, err[0], err[1]));
+			refresh();
+			broadcastChanges();
 			return;
 		}
 		for (int i = 0; i < classes.size() && i < CLASS_SLOTS.length; i++) {

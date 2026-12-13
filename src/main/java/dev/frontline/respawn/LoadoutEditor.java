@@ -41,23 +41,25 @@ public final class LoadoutEditor extends ChestMenu {
 
 	private final ServerPlayer viewer;
 	private final Container container;
+	private final String teamName;
 	private final String className;
 	private boolean wipeOnClose;
 
-	private LoadoutEditor(int id, Inventory inv, Container container, ServerPlayer viewer, String className) {
+	private LoadoutEditor(int id, Inventory inv, Container container, ServerPlayer viewer, String teamName, String className) {
 		super(MenuType.GENERIC_9x6, id, inv, container, 6);
 		this.container = container;
 		this.viewer = viewer;
+		this.teamName = teamName;
 		this.className = className;
 		load();
 		drawControls();
 	}
 
-	public static void open(ServerPlayer p, String className) {
-		if (!AdminMenu.canUse(p) || Deploy.INSTANCE.data.findClass(className) == null) return;
+	public static void open(ServerPlayer p, String teamName, String className) {
+		if (!AdminMenu.canUse(p) || Deploy.INSTANCE.data.findClass(teamName, className) == null) return;
 		String lang = RLang.of(p);
 		p.openMenu(new SimpleMenuProvider(
-				(id, inv, player) -> new LoadoutEditor(id, inv, new SimpleContainer(54), p, className),
+				(id, inv, player) -> new LoadoutEditor(id, inv, new SimpleContainer(54), p, teamName, className),
 				RLang.comp(lang, "title.editor", className)));
 	}
 
@@ -80,7 +82,7 @@ public final class LoadoutEditor extends ChestMenu {
 
 	/** class -> container */
 	private void load() {
-		ClassDef def = Deploy.INSTANCE.data.findClass(className);
+		ClassDef def = Deploy.INSTANCE.data.findClass(teamName, className);
 		for (int i = 0; i < EDIT_SLOTS; i++) container.setItem(i, ItemStack.EMPTY);
 		if (def == null) return;
 		for (int i = 0; i < EDIT_SLOTS; i++) {
@@ -91,7 +93,7 @@ public final class LoadoutEditor extends ChestMenu {
 
 	/** container -> class */
 	private void save() {
-		ClassDef def = Deploy.INSTANCE.data.findClass(className);
+		ClassDef def = Deploy.INSTANCE.data.findClass(teamName, className);
 		if (def == null) return;
 		def.items.clear();
 		for (int i = 0; i < EDIT_SLOTS; i++) {

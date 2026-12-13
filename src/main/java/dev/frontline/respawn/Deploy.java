@@ -53,6 +53,8 @@ public final class Deploy {
 		int openAt;
 		boolean menuShown;
 		String selected;
+		/** Battlefield-style: spawn automatically as soon as the wait is over */
+		boolean queued;
 	}
 
 	private Deploy() {}
@@ -62,6 +64,9 @@ public final class Deploy {
 	public void onStart(MinecraftServer s) {
 		server = s;
 		data = RStorage.load(s);
+		List<String> teamNames = new ArrayList<>();
+		for (Team t : Game.INSTANCE.data.activeTeams()) teamNames.add(t.name());
+		if (data.migrate(teamNames)) RStorage.save(s, data);
 		states.clear();
 		live.clear();
 		askedTeam.clear();
@@ -117,9 +122,7 @@ public final class Deploy {
 	}
 
 	public List<ClassDef> classesFor(Team t) {
-		List<ClassDef> out = new ArrayList<>();
-		for (ClassDef c : data.classes) if (c.allows(t)) out.add(c);
-		return out;
+		return data.classesOf(t == null ? null : t.name());
 	}
 
 	// ------------------------------------------------------------------ helpers
@@ -167,6 +170,11 @@ public final class Deploy {
 
 	/** Puts the player on the deploy screen. @return false if the setup is incomplete (no observation point or no classes) */
 	public boolean enter(ServerPlayer p) {
+		return enter(p, false);
+	}
+
+	/** @param initial true when the round has just started for this player: there is no respawn wait then */
+	public boolean enter(ServerPlayer p, boolean initial) {
 		Pos obs = data.observer;
 		if (obs == null || obs.level(server) == null || data.classes.isEmpty()) return false;
 		String id = p.getUUID().toString();
@@ -174,14 +182,14 @@ public final class Deploy {
 		State st = states.get(p.getUUID());
 		if (st == null) {
 			st = new State();
-			st.since = now;
+			st.since = initial ? now - data.deploySeconds * 20 : now;
 			states.put(p.getUUID(), st);
 		}
 		st.openAt = now + 10;
 		st.menuShown = false;
 		Team team = Game.INSTANCE.teamOf(p);
-		ClassDef last = data.findClass(data.lastClass.get(id));
-		if (data.rememberClass && st.selected == null && last != null && last.allows(team)) st.selected = last.name;
+		ClassDef last = team == null ? null : data.findClass(team.name(), data.lastClass.get(id));
+		if (data.rememberClass && st.selected == null && last != null) st.selected = last.name;
 		if (!data.deploying.containsKey(id)) {
 			data.deploying.put(id, Pos.of(p));
 			save();
@@ -215,13 +223,50 @@ public final class Deploy {
 		if (back != null) teleport(p, back, true);
 	}
 
+	/**
+	 * The spawn button: spawns at once when the wait is over, otherwise queues an automatic spawn; a second press cancels it.
+	 * @return null on success, otherwise {translation key, argument}
+	 */
+	public String[] toggleSpawn(ServerPlayer p) {
+		State st = states.get(p.getUUID());
+		if (st == null) return new String[]{"deploy.err.notDeploying", ""};
+		String lang = RLang.of(p);
+		if (st.queued) {
+			st.queued = false;
+			p.sendSystemMessage(RLang.comp(lang, "deploy.queue.off"));
+			return null;
+		}
+		int wait = st.since + data.deploySeconds * 20 - server.getTickCount();
+		if (wait <= 0) return trySpawn(p);
+		Team team = Game.INSTANCE.teamOf(p);
+		ClassDef def = team == null ? null : data.findClass(team.name(), st.selected);
+		if (def == null) return new String[]{"deploy.err.noClass", ""};
+		if (team == null || findSector(team) == null) return new String[]{"deploy.err.noSpawn", ""};
+		st.queued = true;
+		p.sendSystemMessage(RLang.comp(lang, "deploy.queue.on", (wait + 19) / 20));
+		return null;
+	}
+
+	/** seconds left until the player may spawn (0 = now) */
+	public int waitLeft(ServerPlayer p) {
+		State st = states.get(p.getUUID());
+		if (st == null) return 0;
+		int w = st.since + data.deploySeconds * 20 - server.getTickCount();
+		return w <= 0 ? 0 : (w + 19) / 20;
+	}
+
+	public boolean isQueued(ServerPlayer p) {
+		State st = states.get(p.getUUID());
+		return st != null && st.queued;
+	}
+
 	/** @return null on success, otherwise {translation key, argument} */
 	public String[] trySpawn(ServerPlayer p) {
 		State st = states.get(p.getUUID());
 		if (st == null) return new String[]{"deploy.err.notDeploying", ""};
 		Team team = Game.INSTANCE.teamOf(p);
-		ClassDef def = data.findClass(st.selected);
-		if (team == null || def == null || !def.allows(team)) return new String[]{"deploy.err.noClass", ""};
+		ClassDef def = team == null ? null : data.findClass(team.name(), st.selected);
+		if (def == null) return new String[]{"deploy.err.noClass", ""};
 		int wait = st.since + data.deploySeconds * 20 - server.getTickCount();
 		if (wait > 0) return new String[]{"deploy.err.wait", String.valueOf((wait + 19) / 20)};
 		String sector = findSector(team);
@@ -316,7 +361,7 @@ public final class Deploy {
 			return true;
 		}
 		if (stack.is(Items.NETHER_STAR)) {
-			String[] err = trySpawn(p);
+			String[] err = toggleSpawn(p);
 			if (err != null) {
 				String lang = RLang.of(p);
 				p.sendSystemMessage(RLang.comp(lang, err[0], err[1]));
@@ -356,7 +401,7 @@ public final class Deploy {
 				} else if (!live.containsKey(p.getUUID())) {
 					if (data.instant()) {
 						spawnInstant(p, true);
-					} else if (enter(p)) {
+					} else if (enter(p, true)) {
 						Live lv = new Live();
 						lv.spawnTick = now;
 						live.put(p.getUUID(), lv);
@@ -378,9 +423,16 @@ public final class Deploy {
 				st.menuShown = true;
 				DeployMenu.open(p);
 			}
+			if (st.queued && now >= st.since + data.deploySeconds * 20) {
+				st.queued = false;
+				String[] err = trySpawn(p);
+				if (err != null) p.sendSystemMessage(RLang.comp(RLang.of(p), err[0], err[1]));
+				continue;
+			}
 			if (now % 20 == 0) {
 				giveUi(p);
 				actionBar(p, st, now);
+				if (p.containerMenu instanceof DeployMenu dm) dm.update();
 			}
 		}
 	}
@@ -405,9 +457,8 @@ public final class Deploy {
 
 	/** The class that will be used at the next spawn (checked against the team), or null. */
 	public ClassDef chosenClass(ServerPlayer p) {
-		ClassDef def = data.findClass(data.lastClass.get(p.getUUID().toString()));
 		Team t = Game.INSTANCE.teamOf(p);
-		return def != null && (t == null || def.allows(t)) ? def : null;
+		return t == null ? null : data.findClass(t.name(), data.lastClass.get(p.getUUID().toString()));
 	}
 
 	/** What the menu highlights: the observation screen's selection, otherwise the class of the next spawn. */
@@ -461,7 +512,7 @@ public final class Deploy {
 		lv.spawnTick = now;
 		lv.active = def == null ? null : def.name;
 		live.put(p.getUUID(), lv);
-		if (openMenu && !data.classes.isEmpty()) DeployMenu.open(p);
+		if (openMenu && !data.classesOf(team.name()).isEmpty()) DeployMenu.open(p);
 	}
 
 	/**
@@ -501,10 +552,12 @@ public final class Deploy {
 
 	private void actionBar(ServerPlayer p, State st, int now) {
 		String lang = RLang.of(p);
-		ClassDef def = data.findClass(st.selected);
+		Team tm = Game.INSTANCE.teamOf(p);
+		ClassDef def = tm == null ? null : data.findClass(tm.name(), st.selected);
 		int wait = st.since + data.deploySeconds * 20 - now;
 		net.minecraft.network.chat.Component msg;
-		if (wait > 0) msg = RLang.comp(lang, "deploy.bar.wait", (wait + 19) / 20);
+		if (st.queued && wait > 0) msg = RLang.comp(lang, "deploy.bar.queued", (wait + 19) / 20);
+		else if (wait > 0) msg = RLang.comp(lang, "deploy.bar.wait", (wait + 19) / 20);
 		else if (def == null) msg = RLang.comp(lang, "deploy.bar.none");
 		else msg = RLang.comp(lang, "deploy.bar.ready", def.name);
 		p.sendSystemMessage(msg, true);

@@ -14,7 +14,9 @@ public final class ClassDef {
 	public JsonElement icon;
 	/** inventory slot -> serialized item stack */
 	public Map<Integer, JsonElement> items = new TreeMap<>();
-	/** names of the teams that may use the class; empty = every team */
+	/** the team this class belongs to (RED, BLUE, ...): every team has its own list of classes */
+	public String team;
+	/** old model (one class for several teams); only read once to convert old files, see RData.migrate */
 	public List<String> teams = new ArrayList<>();
 
 	public ClassDef() {}
@@ -23,8 +25,17 @@ public final class ClassDef {
 		this.name = name;
 	}
 
+	/** A copy of this class for another team (or the same one) under a new name. */
+	public ClassDef copyTo(String teamName, String newName) {
+		ClassDef c = copy(newName);
+		c.team = teamName;
+		c.teams = new ArrayList<>();
+		return c;
+	}
+
 	public ClassDef copy(String newName) {
 		ClassDef c = new ClassDef(newName);
+		c.team = team;
 		c.icon = icon == null ? null : icon.deepCopy();
 		for (Map.Entry<Integer, JsonElement> e : items.entrySet()) c.items.put(e.getKey(), e.getValue().deepCopy());
 		c.teams = new ArrayList<>(teams);
@@ -32,6 +43,6 @@ public final class ClassDef {
 	}
 
 	public boolean allows(dev.frontline.Team t) {
-		return teams == null || teams.isEmpty() || (t != null && teams.contains(t.name()));
+		return t != null && t.name().equals(team);
 	}
 }
